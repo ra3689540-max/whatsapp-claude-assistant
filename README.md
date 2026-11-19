@@ -8,6 +8,7 @@ Turn Claude into your personal WhatsApp assistant. Everything shows up in your o
 | Type `petrol 500`, `doodh 220`, `dinner 1500` | Claude files each one by category in `expenses.csv` (opens in Excel). `kharcha` shows today's total, `kharcha week`, `kharcha month`, `undo` |
 | Type `Ali ko 5000 udhaar diya`, `Ali ne 2000 wapas kiye`, `Sara se 3000 liye` | Keeps an udhaar (loan) ledger per person in `loans.csv`. `udhaar` shows who owes you and whom you owe |
 | Send a photo of a bill | Claude reads the amount and due date and reminds you 2 days before and on the due date. `reminders` lists them |
+| **Shop mode** (`SHOP=yes`): a customer asks price, stock or delivery (text or voice note) | Claude drafts the reply only from your `shop/products.csv` + `shop/info.md`, suggests in-stock items when something is sold out, and when the customer confirms, the order goes to `shop/orders.csv` once you `send` it. `orders` lists today's; `auto on` lets plain answers go out by themselves |
 
 Voice notes in any language (Urdu, Hindi, Punjabi, English, mixed). Summaries in English or Roman Urdu.
 

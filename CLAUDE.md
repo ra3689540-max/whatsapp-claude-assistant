@@ -13,6 +13,8 @@ them yourself and tell them what you did.
 - Before installing any program (Node.js), say what it is and ask for a yes.
 - This is not an official WhatsApp feature. Before the QR step, tell them in one or two sentences: it links like
   WhatsApp Web; it never sends anything without their "send"; max 15 sends an hour; don't use it for bulk messages.
+- If they ask for the **shop agent** ("install my WhatsApp shop agent", "answer my customers"), do all the steps below
+  AND step 9 (shop mode). Do step 9 before step 7, so the products sheet is ready before WhatsApp is linked.
 
 ## Steps
 1. **Node.js 22.18 or newer.** Check with `node --version`. If missing or older: on Windows ask, then run
@@ -40,11 +42,23 @@ them yourself and tell them what you did.
    `powershell -ExecutionPolicy Bypass -File install_task.ps1`. It starts hidden at every log-on; the log is `bot.log`.
    To remove it later: `powershell -ExecutionPolicy Bypass -File install_task.ps1 -Remove`.
    On macOS/Linux, suggest keeping `npm start` running instead.
-9. **First try:** tell them to open their own chat in WhatsApp ("Message yourself", their own name at the top of the
+9. **Shop mode (only if they want the shop agent):** set `SHOP=yes` and `SHOP_NAME=<their shop name>` in `.env`.
+   Open `shop/products.csv` for them in Excel (it has demo rows): one row per item and size with Product, Size, Price,
+   Stock, Notes. Ask them to replace the demo rows with their own items and save it as CSV. Open `shop/info.md` and fill
+   in, with them, their timings, delivery time and charge, payment methods and exchange policy (replace the demo text).
+   Run `node test/try_shop.ts` (Windows: `node.exe test\try_shop.ts`) to show how Claude would answer a few customer
+   messages from their sheet. Tell them: customers' messages now get a draft reply in "Message yourself"; *send* sends it;
+   orders are saved in `shop/orders.csv` when they send the confirmation; *orders* shows today's; *auto on* lets plain
+   price/stock/timing answers go out by themselves (orders and new questions still wait for them). Stock in the sheet
+   doesn't change by itself: they update it in Excel.
+10. **First try:** tell them to open their own chat in WhatsApp ("Message yourself", their own name at the top of the
    chat list) and send `help`, then `petrol 500`, then `kharcha`, and forward any voice note to that chat.
+   Shop agent: ask a friend to message their number "white tee medium kitne ki hai?" and watch the draft arrive.
 
 ## What they can do afterwards (tell them at the end)
 - Voice notes they receive → a summary in "Message yourself"; reply **send** to send the suggested reply.
 - Type `petrol 500`, `doodh 220`… → saved to `expenses.csv` (opens in Excel); `kharcha` / `kharcha week` / `kharcha month`; `undo`.
 - Type `Ali ko 5000 udhaar diya` / `Ali ne 2000 wapas kiye` → udhaar per person in `loans.csv`; `udhaar` shows the balance.
 - Send a photo of a bill → amount + due date read, reminders 2 days before and on the day; `reminders` lists them.
+- Shop mode: customers' texts and voice notes → a draft reply from `shop/products.csv` + `shop/info.md`; `send` sends it;
+  `orders` → today's orders; `auto on` / `auto off`.

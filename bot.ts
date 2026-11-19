@@ -6,6 +6,8 @@
 //   • you reply "send" / "send: your words" to that summary -> it sends that reply from your number
 //   • "petrol 500" typed in "Message yourself" -> saved to expenses.csv; "kharcha" -> totals by category
 //   • a photo of a bill sent to "Message yourself" -> amount + due date read, reminders 2 days before and on the day
+//   • SHOP=yes: customers' messages and voice notes -> a draft reply from shop/products.csv + shop/info.md; "send" sends it,
+//     confirmed orders go to shop/orders.csv; "auto on" lets plain answers go out by themselves
 //   • it NEVER sends anything to anyone without that command from you (reminders go only to your own chat)
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -23,6 +25,10 @@ import {
   parseExpenses, parseLoanCsv, parseLoans, prune, reminderMessage,
   reminderTimes, replyLanguage, said, savedLine, total, type State, type VoiceJob, BOT,
 } from "./logic.ts";
+import {
+  addTurn, autoNote, orderCsvLine, ORDERS_HEADER, ordersReport, parseOrders, parseProducts, parseShopAnswer, productsTable,
+  pruneChats, SHOP_HELP, shopCard, shopPrompt,
+} from "./shop.ts";
 
 // libsignal (inside Baileys) prints whole encryption sessions to the console: hide those, keep everything else
 for (const level of ["info", "warn", "log"] as const) {
@@ -45,6 +51,13 @@ const EXPENSES = env("EXPENSES_FILE") || join(HERE, "expenses.csv");
 const BILLS_DIR = join(HERE, "bills");
 const REMINDER_HOUR = Number(env("REMINDER_HOUR", "10"));
 const DEMO_SECONDS = Number(env("REMINDER_DEMO_SECONDS", "0"));  // recording only: first reminder after N seconds
+const SHOP = /^(yes|on|true|1)$/i.test(env("SHOP", "no"));          // answer customers from shop/products.csv
+const SHOP_NAME = env("SHOP_NAME", "my shop");
+const SHOP_DIR = join(HERE, "shop");
+const PRODUCTS = join(SHOP_DIR, "products.csv");
+const SHOP_INFO = join(SHOP_DIR, "info.md");
+const ORDERS = join(SHOP_DIR, "orders.csv");
+const SHOP_WAIT_MS = Number(env("SHOP_WAIT_SECONDS", "4")) * 1000;   // a customer's quick messages become one
 if (!env("GROQ_API_KEY")) { console.error("Missing GROQ_API_KEY in .env (free key: https://console.groq.com/keys)"); process.exit(1); }
 // CLAUDE_CODE_OAUTH_TOKEN is optional: without it, the Claude Code login on this computer is used.
 
@@ -119,15 +132,22 @@ mkdirSync(EMPTY, { recursive: true });
  *  For bill photos it gets the Read tool only, inside a folder that holds just that one photo. */
 function askClaude(prompt: string, readOnlyIn?: string): Promise<string> {
   const tools = readOnlyIn ? ["--tools", "Read", "--allowedTools", "Read"] : ["--tools", ""];
+  // A model the plan includes. Claude Code's default can switch to one that needs extra usage credits
+  // (17 Nov 2026: "Fable 5.2 requires usage credits"), which made every voice note fail. Override with CLAUDE_MODEL.
+  const model = ["--model", env("CLAUDE_MODEL") || "sonnet"];
   return new Promise((resolve, reject) => {
-    const child = execFile(CLAUDE, ["-p", prompt, ...tools, "--output-format", "text", "--no-session-persistence"], {
+    const child = execFile(CLAUDE, [...model, "-p", prompt, ...tools, "--output-format", "text", "--no-session-persistence"], {
       cwd: readOnlyIn ?? EMPTY, timeout: 120_000, maxBuffer: 1 << 20, windowsHide: true,
       env: env("CLAUDE_CODE_OAUTH_TOKEN") ? { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: env("CLAUDE_CODE_OAUTH_TOKEN") } : process.env,
     }, (err, out) => {
       if (/Not logged in/i.test(out ?? "")) {
         return reject(new Error("Claude Code is not logged in. Run \"claude setup-token\" and put the token in .env as CLAUDE_CODE_OAUTH_TOKEN."));
       }
-      return err ? reject(new Error(String(err).slice(0, 200))) : resolve(out.trim());
+      if (/requires usage credits|switch to another model/i.test(out ?? "")) {
+        return reject(new Error(`Claude model "${model[1]}" needs extra usage credits on your plan. Set CLAUDE_MODEL=sonnet in .env.`));
+      }
+      // keep Claude's own message (it is in stdout) instead of only the long command line
+      return err ? reject(new Error(((out ?? "").trim() || String(err)).slice(0, 300))) : resolve(out.trim());
     });
     child.stdin?.end();
   });
@@ -140,6 +160,8 @@ const groupNames = new Map<string, string>();
 const seenIds = new Set<string>();                         // a message can arrive twice ("notify" and "append")
 let sendToMe: ((text: string) => Promise<unknown>) | null = null;   // set while connected
 let drops = 0;                                                       // failed reconnects in a row
+const botSent = new Set<string>();                                   // ids of messages the bot sent (not your typing)
+const waiting = new Map<string, { name: string; texts: string[]; timer?: ReturnType<typeof setTimeout> }>();
 
 // ------------------------------------------------------------------ expenses.csv and loans.csv
 const LOANS = env("LOANS_FILE") || join(HERE, "loans.csv");
@@ -240,6 +262,18 @@ async function start() {
         continue;
       }
 
+      // shop mode: a customer's text (1:1 chats only). Quick messages in a row are answered together.
+      const oneToOne = !isJidGroup(jid) && !isSelfChat(jid) && /@(s\.whatsapp\.net|lid)$/.test(jid);
+      if (SHOP && oneToOne && text && ageSec < 300) {
+        if (!m.key.fromMe) { collect(jid, m.pushName || "Customer", text); continue; }
+        if (m.key.id && !botSent.has(m.key.id) && ageSec < 120) {      // you replied to a customer yourself: remember it
+          const st = load(); st.shop ??= {}; st.shop.chats ??= {};
+          addTurn(st.shop.chats, jidNormalizedUser(jid), { who: "shop", text, at: Date.now() });
+          save(st);
+        }
+        continue;
+      }
+
       // voice notes: from others, or ones you forward to yourself (new ones only)
       if (type !== "notify" && ageSec > 120) continue;
       const audio = m.message.audioMessage;
@@ -263,6 +297,10 @@ async function start() {
     const audio = await downloadMediaMessage(m, "buffer", {}, { logger: quiet, reuploadRequest: sock.updateMediaMessage }) as Buffer;
     const t = await transcribe(audio);
     if (!t.text.trim()) return;
+    if (SHOP && !group && !self) {                        // a customer's voice note: answer it like a message
+      const r = await shop(jid, from, t.text, true, seconds);
+      if (r !== "personal") return;                       // a friend/family note: summarise it as usual below
+    }
     const job: VoiceJob = { from, group: groupName, seconds, transcript: t.text, wantReply: !group && !self, lang: LANG };
     const { summary, reply } = parseAnswer(await askClaude(buildPrompt(job)));
 
@@ -283,7 +321,20 @@ async function start() {
       else log(`note to self: not checked as an expense (${why})`);
       return;
     }
-    if (cmd.kind === "help") { await toMe(HELP); return; }
+    if (cmd.kind === "help") { await toMe(SHOP ? HELP + SHOP_HELP : HELP); return; }
+    if (cmd.kind === "orders") {
+      await toMe(ordersReport(existsSync(ORDERS) ? parseOrders(readFileSync(ORDERS, "utf8")) : [], new Date(), LANG, CUR), m);
+      return;
+    }
+    if (cmd.kind === "auto") {
+      const st0 = load(); st0.shop ??= {}; st0.shop.auto = cmd.on; save(st0);
+      const ur = LANG === "roman-urdu";
+      await toMe(cmd.on
+        ? `${BOT} ⚡ ${ur ? `Auto ON: price/stock/timing ke saade jawab khud chale jayenge (ghante mein max ${MAX_SENDS_PER_HOUR}). Orders aur naye sawal phir bhi aap se poochenge.`
+          : `Auto ON: plain price/stock/timing answers go out by themselves (max ${MAX_SENDS_PER_HOUR} an hour). Orders and new questions still wait for you.`}`
+        : `${BOT} ✋ ${ur ? "Auto OFF: har jawab aapki *send* ka intezar karega." : "Auto OFF: every reply waits for your *send* again."}`, m);
+      return;
+    }
     if (cmd.kind === "expenses") { await toMe(expenseReport(readExpenses(), new Date(), cmd.period, LANG, CUR), m); return; }
     if (cmd.kind === "loans") { await toMe(loanReport(readLoans(), LANG, CUR), m); return; }
     if (cmd.kind === "undo") {                             // removes the newest saved line (expense or udhaar)
@@ -316,12 +367,73 @@ async function start() {
       await toMe(`${BOT} Paused: already ${MAX_SENDS_PER_HOUR} replies sent this hour (keeps your number safe). Try again later.`, m);
       return;
     }
-    await sock.sendMessage(p.to, { text: body });
+    const sent = await sock.sendMessage(p.to, { text: body });
+    if (sent?.key.id) botSent.add(sent.key.id);
     p.done = "sent";
     st.sends.push(Date.now());
+    let orderNote = "";
+    if (p.shop) {
+      st.shop ??= {}; st.shop.chats ??= {};
+      addTurn(st.shop.chats, jidNormalizedUser(p.to), { who: "shop", text: body, at: Date.now() });
+      if (p.order) {                                       // you approved the confirmation: save the order
+        const n = st.shop.nextOrder ?? 1;
+        st.shop.nextOrder = n + 1;
+        mkdirSync(SHOP_DIR, { recursive: true });
+        addRow(ORDERS, ORDERS_HEADER, orderCsvLine(n, p.order, new Date()));
+        orderNote = `\n🧾 Order #${n} ${LANG === "roman-urdu" ? "save ho gaya" : "saved"}.`;
+      }
+    }
     save(st);
-    await toMe(said(LANG, "sent", p.name, p.id), m);
+    await toMe(said(LANG, "sent", p.name, p.id) + orderNote, m);
     log(`#${p.id} reply sent (${cmd.text ? "your words" : "suggested"})`);
+  }
+
+  /** A customer's quick messages arrive one by one: wait a few seconds and answer them together. */
+  function collect(jid: string, name: string, text: string) {
+    const w = waiting.get(jid) ?? { name, texts: [] };
+    w.texts.push(text);
+    if (w.timer) clearTimeout(w.timer);
+    w.timer = setTimeout(() => {
+      waiting.delete(jid);
+      queue = queue.then(() => shop(jid, w.name, w.texts.join("\n"), false)).catch((e) => log("shop message failed:", String(e)));
+    }, SHOP_WAIT_MS);
+    waiting.set(jid, w);
+  }
+
+  /** Draft (or, with auto on, send) the shop's reply to a customer. Returns "personal" for non-shop chats. */
+  async function shop(jid: string, name: string, message: string, voice: boolean, seconds?: number): Promise<string> {
+    const t0 = Date.now();
+    const key = jidNormalizedUser(jid);
+    const st0 = load();
+    const history = st0.shop?.chats?.[key] ?? [];
+    const products = existsSync(PRODUCTS) ? parseProducts(readFileSync(PRODUCTS, "utf8")) : [];
+    const info = existsSync(SHOP_INFO) ? readFileSync(SHOP_INFO, "utf8") : "";
+    const a = parseShopAnswer(await askClaude(shopPrompt({
+      customer: name, message, voice, history, products: productsTable(products, CUR), info, shopName: SHOP_NAME, lang: LANG, cur: CUR,
+    })));
+    const st = load();
+    st.shop ??= {}; st.shop.chats ??= {};
+    if (a.type === "personal") { log(`shop: a ${voice ? "voice note" : "message"} that isn't for the shop (left alone)`); return "personal"; }
+    addTurn(st.shop.chats, key, { who: "customer", text: voice ? `(voice note) ${message}` : message, at: Date.now() });
+    pruneChats(st.shop.chats, Date.now());
+
+    if (st.shop.auto && a.type === "answer" && a.reply && canSend(st, Date.now(), MAX_SENDS_PER_HOUR)) {
+      const sent = await sock.sendMessage(jid, { text: a.reply });
+      if (sent?.key.id) botSent.add(sent.key.id);
+      st.sends.push(Date.now());
+      addTurn(st.shop.chats, key, { who: "shop", text: a.reply, at: Date.now() });
+      save(st);
+      await toMe(autoNote(name, message, a.reply, LANG));
+      log(`shop: auto-replied in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+      return a.type;
+    }
+    const id = st.next++;
+    const card = await toMe(shopCard(id, name, message, voice, a, LANG, CUR));
+    st.pending.push({ id, to: jid, name, suggestion: a.reply, cardId: card?.key.id ?? undefined, at: Date.now(), shop: true, order: a.order });
+    prune(st, Date.now());
+    save(st);
+    log(`#${id} shop ${a.type}${voice ? ` (${seconds ?? "?"}s voice note)` : ""} drafted in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    return a.type;
   }
 
   async function expense(text: string, m: any) {
@@ -370,5 +482,5 @@ async function start() {
   }
 }
 
-log(`Starting… Claude: ${CLAUDE === "claude" ? "claude (PATH)" : "Claude Code from the desktop app"}`);
+log(`Starting… Claude: ${CLAUDE === "claude" ? "claude (PATH)" : "Claude Code from the desktop app"}${SHOP ? ` | shop mode ON (${SHOP_NAME})` : ""}`);
 start();

@@ -11,3 +11,5 @@ expenses.csv
 bills/
 .claude_empty/
 loans.csv
+
+shop/orders.csv

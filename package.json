@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "start": "node bot.ts",
-    "test": "node test/test_logic.ts",
+    "test": "node test/test_logic.ts && node test/test_shop.ts",
+    "try-shop": "node test/try_shop.ts",
     "try": "node test/try_claude.ts test/demo_bill.jpg"
   },
   "dependencies": {

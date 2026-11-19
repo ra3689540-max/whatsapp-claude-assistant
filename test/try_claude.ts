@@ -36,7 +36,7 @@ function ask(prompt: string, readOnlyIn?: string): Promise<string> {
   const cwd = readOnlyIn ?? join(HERE, ".claude_empty");
   mkdirSync(cwd, { recursive: true });
   return new Promise((resolve, reject) => {
-    const child = execFile(CLAUDE, ["-p", prompt, ...tools, "--output-format", "text", "--no-session-persistence"],
+    const child = execFile(CLAUDE, ["--model", process.env.CLAUDE_MODEL || "sonnet", "-p", prompt, ...tools, "--output-format", "text", "--no-session-persistence"],
       { cwd, timeout: 120_000, windowsHide: true }, (e, out) => {
         if (/Not logged in/i.test(out ?? "")) {
           console.error([

@@ -98,6 +98,8 @@ export type Command =
   | { kind: "undo" }                                 // remove the last expense
   | { kind: "reminders" }                            // list upcoming bill reminders
   | { kind: "loans" }                                // udhaar: who owes you, whom you owe
+  | { kind: "orders" }                               // shop mode: today's orders
+  | { kind: "auto"; on: boolean }                    // shop mode: plain answers go out by themselves
   | { kind: "help" };
 
 /** Only plain messages YOU type in your own chat; the bot's own messages start with 🤖 and never match. */
@@ -107,6 +109,9 @@ export function parseCommand(text: string): Command | null {
   if (/^undo$/i.test(t)) return { kind: "undo" };
   if (/^(reminders?|bills?)$/i.test(t)) return { kind: "reminders" };
   if (/^(udhaar|udhar|udhaar list|qarz|qarza|loans?)$/i.test(t)) return { kind: "loans" };
+  if (/^orders?$/i.test(t)) return { kind: "orders" };
+  const a = t.match(/^auto\s+(on|off)$/i);
+  if (a) return { kind: "auto", on: a[1].toLowerCase() === "on" };
   let e = t.match(/^(?:kharcha|kharchay|kharche|expenses?|hisaab|hisab)(?:\s+(today|aaj|week|hafta|month|mahina))?$/i);
   if (e) {
     const w = (e[1] ?? "today").toLowerCase();
@@ -431,6 +436,8 @@ export interface Pending {
   cardId?: string;         // WhatsApp id of the summary card in your own chat
   at: number;
   done?: "sent" | "skipped";
+  shop?: boolean;          // a customer's message (shop mode): the sent reply is remembered in the chat
+  order?: import("./shop.ts").ShopOrder;   // saved to orders.csv when you send this reply
 }
 
 export interface State {
@@ -440,6 +447,7 @@ export interface State {
   bills?: (Bill & { id: number; at: number })[];
   reminders?: Reminder[];
   lastEntry?: "expense" | "loan";   // what "undo" removes
+  shop?: { auto?: boolean; nextOrder?: number; chats?: Record<string, import("./shop.ts").Turn[]> };
 }
 
 export const emptyState = (): State => ({ next: 1, pending: [], sends: [], bills: [], reminders: [] });
