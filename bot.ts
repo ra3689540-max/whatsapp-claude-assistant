@@ -11,7 +11,7 @@
 //   • it NEVER sends anything to anyone without that command from you (reminders go only to your own chat)
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import makeWASocket, {
   Browsers, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, isJidGroup, jidNormalizedUser,
   normalizeMessageContent, useMultiFileAuthState,
@@ -167,10 +167,37 @@ const waiting = new Map<string, { name: string; texts: string[]; timer?: ReturnT
 const LOANS = env("LOANS_FILE") || join(HERE, "loans.csv");
 const readExpenses = () => (existsSync(EXPENSES) ? parseCsv(readFileSync(EXPENSES, "utf8")) : []);
 const readLoans = () => (existsSync(LOANS) ? parseLoanCsv(readFileSync(LOANS, "utf8")) : []);
-function addRow(file: string, header: string, line: string) {
-  if (!existsSync(file)) writeFileSync(file, "﻿" + header + "\r\n");   // BOM: Excel shows Urdu/₹ right
-  appendFileSync(file, line + "\r\n");
+// While a sheet is open in Excel, Windows locks it (EBUSY). Then the row waits in "<file>.waiting" and is
+// written as soon as Excel is closed (checked every 30 s and on the next save), so nothing is lost.
+const HEADERS = new Map<string, string>();
+const isLocked = (e: unknown) => ["EBUSY", "EPERM", "EACCES"].includes((e as { code?: string })?.code ?? "");
+function flushWaiting(file: string) {
+  const wf = file + ".waiting";
+  if (!existsSync(wf)) return;
+  const rows = readFileSync(wf, "utf8");
+  if (!existsSync(file)) writeFileSync(file, "﻿" + (HEADERS.get(file) ?? "") + "\r\n");
+  appendFileSync(file, rows);
+  unlinkSync(wf);
+  log(`${basename(file)}: ${rows.trim().split(/\r?\n/).length} waiting row(s) written`);
 }
+/** true = written now; false = the file is open in Excel, the row waits and is written when it's closed */
+function addRow(file: string, header: string, line: string): boolean {
+  HEADERS.set(file, header);
+  try {
+    flushWaiting(file);
+    if (!existsSync(file)) writeFileSync(file, "﻿" + header + "\r\n");   // BOM: Excel shows Urdu/₹ right
+    appendFileSync(file, line + "\r\n");
+    return true;
+  } catch (e) {
+    if (!isLocked(e)) throw e;
+    appendFileSync(file + ".waiting", line + "\r\n");
+    log(`${basename(file)} is open in Excel: row waits until it's closed`);
+    return false;
+  }
+}
+setInterval(() => {
+  for (const f of HEADERS.keys()) { try { flushWaiting(f); } catch (e) { if (!isLocked(e)) log("save failed:", String(e)); } }
+}, 30_000);
 function removeLastRow(file: string): string | null {
   if (!existsSync(file)) return null;
   const lines = readFileSync(file, "utf8").split(/\r?\n/).filter((l) => l.trim());
@@ -379,8 +406,10 @@ async function start() {
         const n = st.shop.nextOrder ?? 1;
         st.shop.nextOrder = n + 1;
         mkdirSync(SHOP_DIR, { recursive: true });
-        addRow(ORDERS, ORDERS_HEADER, orderCsvLine(n, p.order, new Date()));
-        orderNote = `\n🧾 Order #${n} ${LANG === "roman-urdu" ? "save ho gaya" : "saved"}.`;
+        const now = addRow(ORDERS, ORDERS_HEADER, orderCsvLine(n, p.order, new Date()));
+        orderNote = `\n🧾 Order #${n} ${LANG === "roman-urdu" ? "save ho gaya" : "saved"}.` + (now ? "" : LANG === "roman-urdu"
+          ? " (orders.csv Excel mein khula hai: band karte hi sheet mein likh diya jayega.)"
+          : " (orders.csv is open in Excel: it goes into the sheet as soon as you close it.)");
       }
     }
     save(st);

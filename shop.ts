@@ -4,7 +4,7 @@
 // -> a draft card in your "Message yourself" chat -> you reply "send" (or "send: your words") and it goes from your number.
 // When the customer confirms an order, the card shows it; it's saved to shop/orders.csv when YOU send the confirmation.
 // "auto on": plain answers (price, stock, timings) go out by themselves (orders and unknown questions still wait for you).
-import { BOT, type ReplyLanguage } from "./logic.ts";
+import { BOT, normDate, type ReplyLanguage } from "./logic.ts";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -190,7 +190,7 @@ export function parseOrders(text: string): OrderRow[] {
   for (const line of text.replace(/^﻿/, "").split(/\r?\n/).slice(1)) {
     if (!line.trim()) continue;
     const f = splitCsv(line);
-    if (f[0] && f[2]) rows.push({ date: f[0], time: f[1], n: Number(f[2]), customer: f[3] ?? "", items: f[4] ?? "", total: Number(f[5]) || 0 });
+    if (f[0] && f[2]) rows.push({ date: normDate(f[0]), time: f[1], n: Number(f[2]), customer: f[3] ?? "", items: f[4] ?? "", total: Number(f[5]) || 0 });
   }
   return rows;
 }

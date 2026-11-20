@@ -238,7 +238,7 @@ export function parseLoanCsv(text: string): LoanRow[] {
   for (const line of text.replace(/^﻿/, "").split(/\r?\n/).slice(1)) {
     const [date, time, person, type, amount] = line.split(",");
     if (date && person && LOAN_TYPES.includes(type as LoanType) && Number(amount) > 0) {
-      rows.push({ date, time, person, type: type as LoanType, amount: Number(amount) });
+      rows.push({ date: normDate(date), time, person, type: type as LoanType, amount: Number(amount) });
     }
   }
   return rows;
@@ -298,6 +298,15 @@ export const CSV_HEADER = "Date,Time,Item,Category,Amount";
 const pad = (n: number) => String(n).padStart(2, "0");
 export const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
+/** Excel re-saves a CSV with its own date style (11/20/2026 or 20/11/2026): back to 2026-11-20. */
+export function normDate(raw: string): string {
+  const m = raw.trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (!m) return raw.trim();
+  let [a, b] = [Number(m[1]), Number(m[2])];
+  const [mo, d] = a > 12 ? [b, a] : [a, b];          // 20/11/2026 is day-first; otherwise month-first like Excel's US style
+  return `${m[3]}-${pad(mo)}-${pad(d)}`;
+}
+
 export function csvLine(e: Expense, when: Date): string {
   const q = (s: string) => (/[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
   return [ymd(when), `${pad(when.getHours())}:${pad(when.getMinutes())}`, q(e.item), e.category, e.amount].join(",");
@@ -309,7 +318,7 @@ export function parseCsv(text: string): ExpenseRow[] {
     if (!line.trim()) continue;
     const cells = line.match(/("([^"]|"")*"|[^,]*)(,|$)/g)?.map((c) => c.replace(/,$/, "").replace(/^"|"$/g, "").replace(/""/g, '"')) ?? [];
     const [date, time, item, category, amount] = cells;
-    if (date && Number(amount) > 0) rows.push({ date, time, item, category, amount: Number(amount) });
+    if (date && Number(amount) > 0) rows.push({ date: normDate(date), time, item, category, amount: Number(amount) });
   }
   return rows;
 }

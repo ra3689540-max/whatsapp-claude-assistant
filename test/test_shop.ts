@@ -89,3 +89,13 @@ test("each customer's chat keeps only the last 12 turns of the last 24 h", () =>
 });
 
 console.log(`\nall ${n} shop tests passed`);
+
+// Excel re-saves orders.csv with its own date style: "orders" must still find today's rows
+{
+  const { normDate } = await import("../logic.ts");
+  const ok = normDate("11/20/2026") === "2026-11-20" && normDate("20/11/2026") === "2026-11-20" && normDate("2026-11-20") === "2026-11-20";
+  const csv = "Date,Time,Order,Customer,Items,Total,Payment,Address\r\n11/20/2026,10:12,11,Sana,Black Hoodie M x1,2699,COD,\"DHA, Lahore\"\r\n";
+  const rep = ordersReport(parseOrders(csv), new Date(2026, 10, 20, 12), "english");
+  if (!ok || !rep.includes("1 · Rs 2,699")) { console.error("FAIL  Excel date style", rep); process.exit(1); }
+  console.log("ok   orders saved by Excel (11/20/2026) still count as today");
+}
